@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myAISky</title>
+<link rel="icon" href="data:,">
+<style>
+:root{
+  --cream:#F8F5EE; --card:#FFFDF8; --line:#E4DED1; --ink:#24304F; --muted:#646A7C;
+  --blue:#2a78d6; --navy:#27386E; --coral:#B8433F; --dark:#25272C; --dark-line:#3A3D44;
+}
+*{box-sizing:border-box}
+body{
+  margin:0; min-height:100vh; padding:40px 20px; color:var(--ink);
+  font-family:Pretendard,"Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif; line-height:1.5;
+  background-color:#C9DBF0;
+  background-image:url("/images/sky.jpg");
+  background-size:cover; background-position:center; background-attachment:fixed; background-repeat:no-repeat;
+}
+.container{max-width:1120px;margin:0 auto;padding:32px;border-radius:24px;
+  background:rgba(248,245,238,.95);box-shadow:0 18px 50px rgba(36,48,79,.22)}
+header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:24px}
+h1{margin:0;font-size:34px;line-height:1.15;letter-spacing:-.02em;color:var(--navy)}
+header p{margin:4px 0 0;color:var(--muted)}
+.badge{display:inline-flex;align-items:center;gap:8px;padding:7px 14px;border-radius:99px;
+  background:#E3F1E5;color:#1D5B2C;font-size:14px;font-weight:600;white-space:nowrap}
+.badge i{width:9px;height:9px;border-radius:50%;background:#2E9E4B;animation:pulse 2s infinite}
+@keyframes pulse{50%{opacity:.35}}
+h2{margin:0;font-size:17px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;min-width:0}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:16px}
+.stat>span{font-size:14px;color:var(--muted)}
+.stat b{display:block;font-size:30px;line-height:1.3;font-weight:650}
+.stat small{font-size:16px;font-weight:500;color:var(--muted);margin-left:3px}
+.main{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr);gap:16px;margin-bottom:16px}
+.head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.meta{color:var(--muted);font-size:13px}
+.now{margin:10px 0 2px;font-size:15px}
+#notice{margin:0 0 16px;padding:10px 14px;border-radius:10px;background:#FBE6E3;color:var(--coral);font-size:14px}
+#chart{position:relative;margin-top:8px;min-height:230px}
+#chart svg{display:block;width:100%;height:230px;border-radius:6px}
+#chart svg:focus-visible,button:focus-visible,summary:focus-visible,#logs:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#chart text{font-size:12px;fill:var(--muted)}
+.tip{position:absolute;top:0;transform:translateX(-50%);pointer-events:none;background:var(--dark);color:#fff;
+  border-radius:8px;padding:5px 10px;font-size:13px;white-space:nowrap}
+details{margin-top:8px;font-size:13px}
+summary{cursor:pointer;color:var(--muted)}
+.scroll{max-height:200px;overflow:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
+.agent{background:var(--dark);border-color:var(--dark);color:#ECEDEF;display:flex;flex-direction:column}
+.agent .meta{color:#A4A8B1}
+#logs{flex:1 1 320px;height:320px;min-height:0;overflow:auto;margin:12px 0 0;padding:0;list-style:none;
+  font-size:13px;line-height:1.5}
+#logs li{padding:7px 0;border-top:1px solid var(--dark-line);overflow-wrap:anywhere}
+#logs time{color:#A4A8B1;margin-right:8px}
+#logs b{color:#8FC0FF;font-weight:600;margin-right:8px}
+#logs .WARN b{color:#F2C65C} #logs .ERROR b{color:#FF958C}
+.control{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
+.control p{margin:2px 0 0;font-size:14px;color:var(--muted)}
+.buttons{display:flex;gap:10px;flex-wrap:wrap}
+button{font:inherit;font-weight:600;padding:10px 18px;border-radius:10px;border:1px solid var(--navy);
+  background:var(--navy);color:#fff;cursor:pointer}
+button.alt{background:transparent;color:var(--navy)}
+button:hover:enabled{filter:brightness(1.15)} button.alt:hover:enabled{background:#ECE7DB}
+button:disabled{opacity:.55;cursor:wait}
+@media(max-width:820px){
+  body{padding:16px 10px}.container{padding:20px 16px}
+  .stats{grid-template-columns:1fr 1fr;gap:10px}.main{grid-template-columns:minmax(0,1fr)}
+}
+@media(prefers-reduced-motion:reduce){.badge i{animation:none}}
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div><h1>myAISky</h1><p>AI Weather &amp; Agent Monitoring Dashboard</p></div>
+    <span class="badge"><i></i>24/7 Sandbox Active</span>
+  </header>
+
+  <p id="notice" role="alert" hidden></p>
+
+  <section class="stats" aria-label="현재 기상 통계">
+    <div class="card stat"><span>현재 기온</span><b><span id="temperature">–</span><small>°C</small></b></div>
+    <div class="card stat"><span>체감 온도</span><b><span id="feels_like">–</span><small>°C</small></b></div>
+    <div class="card stat"><span>습도</span><b><span id="humidity">–</span><small>%</small></b></div>
+    <div class="card stat"><span>풍속</span><b><span id="wind_speed">–</span><small>m/s</small></b></div>
+  </section>
+
+  <div class="main">
+    <section class="card">
+      <div class="head"><h2>실시간 기상 데이터 분석</h2><span class="meta" id="source"></span></div>
+      <p class="now" id="summary">데이터를 불러오는 중입니다…</p>
+      <div class="head" style="margin-top:16px"><h2>온도 트렌드</h2><span class="meta">전후 12시간 기온(°C), 점선은 예보</span></div>
+      <div id="chart"></div>
+      <details><summary>표로 보기</summary><div class="scroll"><table>
+        <thead><tr><th>시각</th><th>기온</th><th>구분</th></tr></thead><tbody id="rows"></tbody>
+      </table></div></details>
+    </section>
+
+    <section class="card agent">
+      <div class="head"><h2>AI 에이전트 실시간 로그</h2><span class="meta" id="logstate"></span></div>
+      <ul id="logs" tabindex="0" aria-label="에이전트 로그"></ul>
+    </section>
+  </div>
+
+  <section class="card control">
+    <div><h2>Manual Control Panel</h2><p id="status" role="status">데이터를 즉시 갱신하거나 리포트를 내려받습니다.</p></div>
+    <div class="buttons">
+      <button id="sync">데이터 동기화</button>
+      <button id="report" class="alt">리포트 생성</button>
+    </div>
+  </section>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let trend = [];
+
+async function api(path, method = "GET") {
+  const res = await fetch(path, {method, cache: "no-store"});
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "요청에 실패했습니다 (" + res.status + ")");
+  }
+  return res.json();
+}
+
+function notice(message) { $("notice").textContent = message; $("notice").hidden = !message; }
+
+function render(w) {
+  for (const key of ["temperature", "feels_like", "humidity", "wind_speed"]) $(key).textContent = w[key] ?? "–";
+  $("source").textContent = w.source + " · " + w.observed_at.slice(11, 16) + " 기준";
+  let text = `${w.location}은(는) 현재 ${w.condition}, ${w.temperature}°C입니다.`;
+  if (w.trend.length) {
+    const temps = w.trend.map(p => p.temperature);
+    text += ` 전후 12시간 기온은 ${Math.min(...temps)}~${Math.max(...temps)}°C입니다.`;
+  }
+  $("summary").textContent = text;
+  notice(w.stale ? "최신 데이터를 가져오지 못해 이전 데이터를 표시합니다." : "");
+  trend = w.trend;
+  drawChart();
+  $("rows").replaceChildren(...trend.map(p => {
+    const tr = document.createElement("tr");
+    for (const v of [p.time.slice(5).replace("T", " "), p.temperature + "°C", p.forecast ? "예보" : "지난 시간"])
+      tr.insertCell().textContent = v;
+    return tr;
+  }));
+}
+
+function drawChart() {
+  const box = $("chart");
+  if (trend.length < 2) { box.textContent = "표시할 온도 데이터가 없습니다."; return; }
+  const W = box.clientWidth, H = 230, L = 34, R = 16, T = 30, B = 26;
+  const temps = trend.map(p => p.temperature), last = trend.length - 1;
+  const lo0 = Math.min(...temps), hi0 = Math.max(...temps);
+  const step = [1, 2, 5, 10].find(s => (hi0 - lo0) / s <= 4) || 20;
+  const lo = Math.floor(lo0 / step) * step, hi = Math.max(Math.ceil(hi0 / step) * step, lo + step);
+  const x = i => L + i / last * (W - L - R), y = t => T + (hi - t) / (hi - lo) * (H - T - B);
+  const path = (a, b) => trend.slice(a, b + 1).map((p, k) => (k ? "L" : "M") + x(a + k).toFixed(1) + " " + y(p.temperature).toFixed(1)).join("");
+  const firstForecast = trend.findIndex(p => p.forecast);
+  const now = firstForecast < 0 ? last : Math.max(0, firstForecast - 1);
+
+  let g = "";
+  for (let t = lo; t <= hi; t += step)
+    g += `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="#E4DED1"/><text x="${L - 8}" y="${y(t) + 4}" text-anchor="end">${t}</text>`;
+  const every = W < 480 ? 6 : 3;
+  for (let i = 0; i <= last; i += every) g += `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${trend[i].time.slice(11, 13)}시</text>`;
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" tabindex="0" aria-label="전후 12시간 온도 추이. 좌우 화살표로 값을 확인할 수 있습니다.">${g}
+    <g fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+      <path d="${path(0, now)}"/><path d="${path(now, last)}" stroke-dasharray="2 5"/></g>
+    <circle cx="${x(now)}" cy="${y(temps[now])}" r="5" fill="#2a78d6" stroke="#FFFDF8" stroke-width="2"/>
+    <g class="cross" visibility="hidden"><line y1="${T}" y2="${H - B}" stroke="#646A7C"/><circle r="5" fill="#2a78d6" stroke="#FFFDF8" stroke-width="2"/></g>
+    </svg><div class="tip" hidden></div>`;
+
+  const svg = box.querySelector("svg"), cross = box.querySelector(".cross"), tip = box.querySelector(".tip");
+  let at = now;
+  const show = i => {
+    at = Math.max(0, Math.min(last, i));
+    const p = trend[at], line = cross.querySelector("line"), dot = cross.querySelector("circle");
+    line.setAttribute("x1", x(at)); line.setAttribute("x2", x(at));
+    dot.setAttribute("cx", x(at)); dot.setAttribute("cy", y(p.temperature));
+    cross.setAttribute("visibility", "visible");
+    tip.textContent = `${p.time.slice(11)} ${p.temperature}°C${p.forecast ? " 예보" : ""}`;
+    tip.style.left = Math.max(65, Math.min(W - 65, x(at))) + "px";
+    tip.hidden = false;
+  };
+  const hide = () => { cross.setAttribute("visibility", "hidden"); tip.hidden = true; };
+  svg.onpointermove = e => show(Math.round((e.clientX - svg.getBoundingClientRect().left - L) / (W - L - R) * last));
+  svg.onpointerleave = hide;
+  svg.onfocus = () => show(at);
+  svg.onblur = hide;
+  svg.onkeydown = e => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault(); show(at + (e.key === "ArrowLeft" ? -1 : 1));
+  };
+}
+
+async function loadLogs() {
+  try {
+    const items = await api("/api/logs");
+    $("logs").replaceChildren(...items.reverse().map(l => {
+      const li = document.createElement("li"), t = document.createElement("time"), b = document.createElement("b");
+      li.className = l.level;
+      t.textContent = l.time; b.textContent = l.agent;
+      li.append(t, b, (l.level === "INFO" ? "" : l.level + " ") + l.message);
+      return li;
+    }));
+    $("logstate").textContent = "5초마다 갱신";
+  } catch { $("logstate").textContent = "서버 연결 끊김"; }
+}
+
+async function loadWeather() {
+  try { render(await api("/api/weather")); }
+  catch (e) { if (!trend.length) $("summary").textContent = "표시할 데이터가 없습니다."; notice(e.message); }
+  loadLogs();
+}
+
+async function run(button, busy, task) {
+  button.disabled = true;
+  $("status").textContent = busy;
+  try { $("status").textContent = await task(); }
+  catch (e) { $("status").textContent = "실패: " + e.message; }
+  button.disabled = false;
+  loadLogs();
+}
+
+$("sync").onclick = e => run(e.currentTarget, "동기화하는 중…", async () => {
+  const w = await api("/api/sync", "POST");
+  render(w);
+  return w.stale ? "갱신하지 못해 이전 데이터를 유지합니다." : "동기화 완료 (" + w.fetched_at.slice(11, 19) + ")";
+});
+$("report").onclick = e => run(e.currentTarget, "리포트를 만드는 중…", async () => {
+  const r = await api("/api/report", "POST");
+  const a = document.createElement("a"), url = URL.createObjectURL(new Blob([r.content], {type: "text/markdown"}));
+  a.href = url; a.download = r.filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return r.filename + " 저장을 시작했습니다.";
+});
+
+new ResizeObserver(() => trend.length && drawChart()).observe($("chart"));
+loadLogs();
+loadWeather();
+setInterval(loadWeather, 5 * 60 * 1000);
+setInterval(loadLogs, 5000);
+</script>
+</body>
+</html>
