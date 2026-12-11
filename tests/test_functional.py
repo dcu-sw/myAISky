@@ -2,7 +2,7 @@
 
 import re
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -269,3 +269,115 @@ def test_func32_past_observations_are_fetched_once(client, upstream):
     client.post("/api/sync")
     assert first == 8                          # 현재 1 + 지난 6시간 + 예보 1
     assert len(upstream.calls) - first == 2    # 현재 1 + 예보 1
+
+
+# ---- 기상청 장애 대응
+def http_error(status):
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(f"{status} for url: https://x/?serviceKey=SECRET-KMA-KEY", response=response)
+
+
+def xml_response(code):
+    """HTTP 200으로 오는 공공데이터포털의 XML 오류"""
+    response = requests.Response()
+    response.status_code = 200
+    response._content = (
+        "<OpenAPI_ServiceResponse><cmmMsgHeader><errMsg>SERVICE ERROR</errMsg>"
+        f"<returnReasonCode>{code}</returnReasonCode></cmmMsgHeader></OpenAPI_ServiceResponse>").encode()
+    return response
+
+
+def fail_kma(monkeypatch, upstream, failure):
+    if isinstance(failure, requests.Response):
+        monkeypatch.setattr(requests, "get", lambda url, **kwargs: failure)
+    else:
+        upstream.kma = failure
+
+
+def save_record(**age):
+    """현재 시각보다 age만큼 앞선 기록을 DB에 넣고 그 시각을 돌려준다."""
+    at = (weather.now_kst() - timedelta(**age)).isoformat(timespec="seconds")
+    database.save(3.3, "흐림", at)
+    return at
+
+
+def failure_logs(client):
+    return [e["message"] for e in client.get("/api/logs").json() if "수집 실패" in e["message"]]
+
+
+@pytest.mark.parametrize("failure, label, advice", [
+    (http_error(401), "HTTP 401", "인증키·활용신청 확인"),
+    (http_error(403), "HTTP 403", "인증키·활용신청 확인"),
+    *[(kma_body(code=c), f"기상청 코드 {c}", "인증키·활용신청 확인") for c in ("20", "30", "31", "32")],
+    (xml_response("30"), "기상청 코드 30", "인증키·활용신청 확인"),
+    (http_error(429), "HTTP 429", "호출 한도 초과"),
+    (kma_body(code="22"), "기상청 코드 22", "호출 한도 초과"),
+    (xml_response("22"), "기상청 코드 22", "호출 한도 초과"),
+])
+def test_func33_failure_log_explains_cause(client, upstream, monkeypatch, failure, label, advice):
+    fail_kma(monkeypatch, upstream, failure)
+    assert client.get("/api/weather").status_code == 503
+    [message] = failure_logs(client)
+    assert label in message and advice in message
+
+
+@pytest.mark.parametrize("failure, label", [
+    (http_error(500), "(HTTP 500)"), (kma_body(code="01"), "(기상청 코드 01)"),
+    (kma_body(code="03"), "(기상청 코드 03)"), (xml_response("04"), "(기상청 코드 04)"),
+    (requests.Timeout("t"), "(Timeout)"), (requests.HTTPError("no response"), "(HTTPError)"),
+    (xml_response("00"), "(JSONDecodeError)"),
+])
+def test_func34_temporary_failure_log_has_no_key_advice(client, upstream, monkeypatch, failure, label):
+    fail_kma(monkeypatch, upstream, failure)
+    client.get("/api/weather")
+    [message] = failure_logs(client)
+    assert message.endswith(label)
+
+
+@pytest.mark.parametrize("failure", [
+    http_error(403), http_error(401), http_error(429), kma_body(code="30"), xml_response("30"), requests.Timeout("t"),
+], ids=["403", "401", "429", "code-30", "xml-30", "timeout"])
+def test_func35_restart_uses_recent_db_record(client, upstream, monkeypatch, failure):
+    at = save_record(hours=2, minutes=5)
+    fail_kma(monkeypatch, upstream, failure)
+    res = client.get("/api/weather")
+    assert res.status_code == 200
+    body = res.json()
+    assert (body["temperature"], body["condition"], body["stale"]) == (3.3, "흐림", True)
+    assert (body["fetched_at"], body["observed_at"]) == (at, at[:16])
+    for field in ["feels_like", "humidity", "wind_speed", "precipitation"]:
+        assert body[field] is None, field
+    assert body["trend"] == []
+
+
+@pytest.mark.parametrize("age, status", [({"hours": 6}, 200), ({"hours": 6, "seconds": 1}, 503)])
+def test_func36_db_fallback_is_limited_to_six_hours(client, upstream, age, status):
+    save_record(**age)
+    upstream.down()
+    assert client.get("/api/weather").status_code == status
+
+
+def test_func37_db_fallback_is_not_stored_or_cached(client, upstream):
+    save_record(hours=1)
+    upstream.down()
+    for _ in range(2):
+        assert client.get("/api/weather").json()["stale"] is True
+    assert client.post("/api/weather/logs").status_code == 503
+    assert len(database.find(10, 0)) == 1
+    assert weather._cached is None
+
+
+def test_func38_report_from_db_fallback(client, upstream):
+    save_record(hours=1)
+    upstream.down()
+    content = client.post("/api/report").json()["content"]
+    for text in ["이전 데이터로 작성됨", "- 기준: 2026-12-11 09:20 (", "| 기온 | 3.3°C |", "| 습도 | - |"]:
+        assert text in content
+
+
+def test_func39_db_fallback_time_is_shown_in_kst(client, upstream):
+    database.save(3.3, "흐림", "2026-12-11T00:20:00+00:00")
+    upstream.down()
+    body = client.get("/api/weather").json()
+    assert body["fetched_at"] == "2026-12-11T09:20:00+09:00"

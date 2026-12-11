@@ -7,6 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+import requests
 
 from backend import agent_log, database, weather
 from conftest import kma_body
@@ -159,3 +160,117 @@ def test_qual18_js_element_ids_exist_in_html(client):
     ids = set(re.findall(r'id="([^"]+)"', client.get("/").text))
     used = set(re.findall(r'\$\("([^"]+)"\)', client.get("/static/js/app.js").text))
     assert used and used <= ids
+
+
+# ---- 기상청 장애 중의 신뢰성
+def http_error(status):
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError("error", response=response)
+
+
+AUTH_FAILURES = pytest.mark.parametrize("failure", [
+    http_error(401), http_error(403), http_error(429), kma_body(code="22"), kma_body(code="30"),
+], ids=["401", "403", "429", "code-22", "code-30"])
+RECENT = "2026-12-11T09:00:00+09:00"
+
+
+@pytest.mark.parametrize("temperature, condition, timestamp", [
+    (3.3, "흐림", "broken"), (3.3, "흐림", ""), (3.3, "흐림", "2026-12-11T09:00:00"),
+    (3.3, "흐림", b"\xff"), (3.3, "흐림", "2026-12-11T10:20:01+09:00"),
+    (3.3, "흐림", "9999-12-31T23:59:59-23:59"), (3.3, "흐림", "0001-01-01T00:00:00+23:59"),
+    (9999, "흐림", RECENT), (float("inf"), "흐림", RECENT), ("abc", "흐림", RECENT), (3.3, b"\xff", RECENT),
+], ids=["broken", "empty", "no-timezone", "blob", "future", "max", "min", "range", "inf", "text", "bad-condition"])
+def test_qual19_damaged_record_is_not_used(client, upstream, temperature, condition, timestamp):
+    database.save(temperature, condition, timestamp)
+    upstream.down()
+    assert client.get("/api/weather").status_code == 503
+
+
+def test_qual20_db_failure_during_outage_returns_503(client, upstream, monkeypatch, tmp_path):
+    upstream.down()
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "missing" / "x.db")
+    res = client.get("/api/weather")
+    assert res.status_code == 503
+    assert "기상청" in res.json()["detail"]
+    assert [e.message for e in agent_log.logs if e.agent == "Database"] == ["최근 기록 사용 불가 (OperationalError)"]
+
+
+@AUTH_FAILURES
+def test_qual21_auth_failure_pauses_requests_for_60_seconds(client, upstream, failure):
+    database.save(3.3, "흐림", RECENT)
+    upstream.kma = failure
+    assert client.get("/api/weather").json()["stale"] is True
+    calls, messages = len(upstream.calls), len(agent_log.logs)
+    for _ in range(3):
+        assert client.get("/api/weather").json()["temperature"] == 3.3
+    assert len(upstream.calls) == calls
+    assert len(agent_log.logs) == messages  # 같은 경고를 쌓지 않는다
+    weather._paused_until -= 59
+    client.get("/api/weather")
+    assert len(upstream.calls) == calls
+    weather._paused_until -= 1
+    upstream.kma = kma_body()
+    assert client.get("/api/weather").json()["stale"] is False
+
+
+def test_qual22_pause_without_fallback_returns_503_quietly(client, upstream, monkeypatch, tmp_path):
+    upstream.kma = http_error(403)
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "missing" / "x.db")
+    client.get("/api/weather")
+    calls, messages = len(upstream.calls), len(agent_log.logs)
+    for _ in range(3):
+        assert client.get("/api/weather").status_code == 503
+    assert (len(upstream.calls), len(agent_log.logs)) == (calls, messages)
+
+
+@pytest.mark.parametrize("failure", [
+    requests.Timeout("t"), http_error(500), kma_body(code="01"), requests.HTTPError("no response"),
+], ids=["timeout", "500", "code-01", "no-response"])
+def test_qual23_temporary_failure_is_retried_at_once(client, upstream, failure):
+    upstream.kma = failure
+    client.get("/api/weather")
+    upstream.kma = kma_body()
+    assert client.get("/api/weather").json()["stale"] is False
+
+
+def test_qual24_manual_sync_ignores_pause_and_success_lifts_it(client, upstream, expire_cache):
+    upstream.kma = http_error(403)
+    client.get("/api/weather")
+    upstream.kma = kma_body()
+    assert client.post("/api/sync").json()["stale"] is False
+    expire_cache()
+    upstream.kma = kma_body(T1H="7.7")
+    assert client.get("/api/weather").json()["temperature"] == 7.7
+
+
+def test_qual25_pause_keeps_valid_cache_and_marks_expired_one_stale(client, upstream, expire_cache):
+    client.get("/api/weather")
+    upstream.kma = http_error(403)
+    assert client.post("/api/sync").json()["stale"] is True
+    calls = len(upstream.calls)
+    assert client.get("/api/weather").json()["stale"] is False
+    expire_cache()
+    assert client.get("/api/weather").json()["stale"] is True
+    assert len(upstream.calls) == calls
+    assert len(database.find(10, 0)) == 1
+
+
+def test_qual26_failed_manual_sync_keeps_pause(client, upstream):
+    upstream.kma = http_error(403)
+    client.get("/api/weather")
+    upstream.down()
+    client.post("/api/sync")
+    calls = len(upstream.calls)
+    client.get("/api/weather")
+    assert len(upstream.calls) == calls
+
+
+def test_qual27_partial_403_does_not_fail_or_pause(client, upstream, expire_cache):
+    upstream.forecast = http_error(403)
+    upstream.hourly = {"0900": http_error(403)}
+    assert client.get("/api/weather").json()["stale"] is False
+    calls = upstream.collections()
+    expire_cache()
+    assert client.get("/api/weather").json()["stale"] is False
+    assert upstream.collections() == calls + 1

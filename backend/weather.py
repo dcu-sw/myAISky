@@ -9,6 +9,7 @@
 
 import math
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -22,7 +23,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from backend import database
-from backend.agent_log import add_log, now_kst
+from backend.agent_log import KST, add_log, now_kst
 from backend.models import Weather
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")  # 프로젝트 루트의 .env
@@ -48,6 +49,8 @@ KMA_SOURCE = "Korea Meteorological Administration (KMA)"
 HISTORY_HOURS = 6  # 온도 트렌드에 표시할 지난 시간
 CACHE_SECONDS = 300
 FORCE_COOLDOWN_SECONDS = 10  # 강제 수집 최소 간격 (기상청 일일 호출 한도 보호)
+PAUSE_SECONDS = 60  # 인증·한도 오류 뒤 자동 조회를 멈추는 시간
+FALLBACK_HOURS = 6  # 재시작 직후 장애 때 대신 보여 줄 DB 기록의 최대 경과 시간
 TIMEOUT = 8
 
 # 기상청 강수형태(PTY) 코드
@@ -56,12 +59,37 @@ KMA_PTY = {"1": "비", "2": "비/눈", "3": "눈", "5": "빗방울", "6": "빗�
 KMA_SKY = {"1": "맑음", "3": "구름 많음", "4": "흐림"}
 
 
+# 다시 호출해도 바로 풀리지 않는 오류: HTTP 상태(숫자)와 기상청 결과 코드(문자열)
+AUTH_ERRORS = {401, 403, "20", "30", "31", "32"}
+QUOTA_ERRORS = {429, "22"}
+
+
 class WeatherUnavailable(Exception):
-    pass
+    def __init__(self, pause: bool = False):
+        super().__init__()
+        self.pause = pause  # True: 인증·한도 오류라 자동 조회를 잠시 멈춰야 함
 
 
-class KmaNoData(ValueError):
+class KmaError(ValueError):
+    """기상청이 결과 코드로 알린 오류"""
+
+    def __init__(self, code: object):
+        # 외부에서 온 값이므로 숫자 코드만 남긴다.
+        self.code = str(code) if re.fullmatch("[0-9]{1,3}", str(code)) else "알 수 없음"
+        super().__init__(f"기상청 코드 {self.code}")
+
+
+class KmaNoData(KmaError):
     """요청한 시각의 자료가 아직 없음"""
+
+
+def failure_cause(exc: Exception) -> tuple[str, int | str | None]:
+    """(로그에 남길 원인, 상태 코드). 예외 메시지에는 인증키가 든 URL이 있을 수 있어 쓰지 않는다."""
+    if isinstance(exc, KmaError):
+        return f"기상청 코드 {exc.code}", exc.code
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return f"HTTP {exc.response.status_code}", exc.response.status_code
+    return type(exc).__name__, None
 
 
 def kma_number(value: str | None) -> float | None:
@@ -71,6 +99,13 @@ def kma_number(value: str | None) -> float | None:
     except (TypeError, ValueError):
         return None
     return number if abs(number) < 900 else None
+
+
+def check_code(code: object) -> None:
+    if code == "03":
+        raise KmaNoData(code)
+    if code != "00":
+        raise KmaError(code)
 
 
 def request_kma(url: str, base: datetime, base_time: str) -> list[dict]:
@@ -83,12 +118,14 @@ def request_kma(url: str, base: datetime, base_time: str) -> list[dict]:
         timeout=TIMEOUT,
     )
     res.raise_for_status()
-    body = res.json()["response"]
-    code = body["header"]["resultCode"]
-    if code == "03":
-        raise KmaNoData
-    if code != "00":
-        raise ValueError(f"기상청 오류 코드 {code}")
+    try:
+        data = res.json()
+    except ValueError:  # 인증 오류 등은 JSON을 요청해도 XML로 온다
+        if found := re.search(r"<(?:returnReasonCode|resultCode)>\s*([0-9]+)\s*<", res.text):
+            check_code(found[1])
+        raise
+    body = data["response"]
+    check_code(body["header"]["resultCode"])
     return body["body"]["items"]["item"]
 
 
@@ -119,7 +156,7 @@ def fetch_forecast() -> tuple[str | None, dict[str, float]]:
             elif item["category"] == "T1H" and (value := kma_number(item["fcstValue"])) is not None:
                 temperatures[at] = value
     except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
-        add_log("WARN", "WeatherAgent", f"기상청 예보 수집 실패 ({type(exc).__name__})")
+        add_log("WARN", "WeatherAgent", f"기상청 예보 수집 실패 ({failure_cause(exc)[0]})")
         return None, {}
     return KMA_SKY.get(sky[min(sky)]) if sky else None, temperatures
 
@@ -203,8 +240,14 @@ def collect_weather() -> Weather:
     except ValidationError:
         add_log("ERROR", "WeatherAgent", "비정상 기상 데이터를 폐기했습니다")
     except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
-        # 예외 메시지에는 인증키가 든 URL이 포함될 수 있어 종류만 기록한다.
-        add_log("ERROR", "WeatherAgent", f"기상청 수집 실패 ({type(exc).__name__})")
+        cause, code = failure_cause(exc)
+        advice = ""
+        if code in AUTH_ERRORS:
+            advice = " · 인증키·활용신청 확인 필요"
+        elif code in QUOTA_ERRORS:
+            advice = " · 호출 한도 초과"
+        add_log("ERROR", "WeatherAgent", f"기상청 수집 실패 ({cause}){advice}")
+        raise WeatherUnavailable(pause=bool(advice)) from None
     raise WeatherUnavailable
 
 
@@ -217,14 +260,49 @@ def save_log(weather: Weather) -> int | None:
         return None
 
 
+def load_recent_record(log: bool) -> Weather | None:
+    """DB의 마지막 기록이 최근 것이면 stale 날씨로 돌려준다. DB에 없는 항목은 비워 둔다."""
+    try:
+        rows = database.find(1, 0)
+        if not rows:
+            return None
+        at = datetime.fromisoformat(rows[0]["timestamp"])
+        if not timedelta(0) <= now_kst() - at <= timedelta(hours=FALLBACK_HOURS):
+            return None
+        at = at.astimezone(KST)
+        return Weather(
+            location=LOCATION, source=KMA_SOURCE, stale=True,
+            condition=rows[0]["condition"], temperature=rows[0]["temperature"],
+            observed_at=at.strftime("%Y-%m-%dT%H:%M"), fetched_at=at.isoformat(timespec="seconds"),
+        )
+    except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:  # DB 장애나 손상된 기록
+        if log:
+            add_log("ERROR", "Database", f"최근 기록 사용 불가 ({type(exc).__name__})")
+        return None
+
+
 _lock = threading.Lock()
 _cached: Weather | None = None
 _cached_at = 0.0
 _last_forced: float | None = None
+_paused_until = 0.0  # 인증·한도 오류로 멈춘 자동 조회를 다시 시작할 시각 (time.monotonic 기준)
+
+
+def fallback(log: bool) -> Weather:
+    """수집하지 못했을 때 이전 캐시, 최근 DB 기록 순으로 제공한다."""
+    if _cached is not None:
+        weather, message = _cached.model_copy(update={"stale": True}), "갱신 실패, 이전 데이터를 유지합니다"
+    else:
+        weather, message = load_recent_record(log), "갱신 실패, DB의 최근 기록을 제공합니다"
+    if weather is None:
+        raise HTTPException(503, "기상청 날씨 데이터를 가져올 수 없습니다. 네트워크 연결과 인증키를 확인하세요.")
+    if log:
+        add_log("WARN", "WeatherAgent", message)
+    return weather
 
 
 def get_weather(force: bool = False) -> Weather:
-    global _cached, _cached_at, _last_forced
+    global _cached, _cached_at, _last_forced, _paused_until
     if not KMA_SERVICE_KEY:
         raise HTTPException(503, "기상청 인증키가 없습니다. .env에 KMA_SERVICE_KEY를 설정하세요.")
     with _lock:
@@ -238,13 +316,15 @@ def get_weather(force: bool = False) -> Weather:
             _last_forced = now
         if _cached and not force and time.monotonic() - _cached_at < CACHE_SECONDS:
             return _cached
+        if not force and time.monotonic() < _paused_until:
+            return fallback(log=False)  # 멈춘 동안 같은 경고를 쌓지 않는다
         try:
             weather = collect_weather()
-        except WeatherUnavailable:
-            if _cached is None:
-                raise HTTPException(503, "기상청 날씨 데이터를 가져올 수 없습니다. 네트워크 연결과 인증키를 확인하세요.")
-            add_log("WARN", "WeatherAgent", "갱신 실패, 이전 데이터를 유지합니다")
-            return _cached.model_copy(update={"stale": True})
+        except WeatherUnavailable as exc:
+            if exc.pause:
+                _paused_until = time.monotonic() + PAUSE_SECONDS
+            return fallback(log=True)
+        _paused_until = 0.0
         weather.log_id = save_log(weather)
         _cached, _cached_at = weather, time.monotonic()
         add_log("INFO", "WeatherAgent",

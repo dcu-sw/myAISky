@@ -85,6 +85,7 @@ def isolate(monkeypatch, tmp_path, upstream):
     monkeypatch.setattr(weather, "_cached", None)
     monkeypatch.setattr(weather, "_cached_at", 0.0)
     monkeypatch.setattr(weather, "_last_forced", None, raising=False)
+    monkeypatch.setattr(weather, "_paused_until", 0.0, raising=False)
     monkeypatch.setattr(weather, "KMA_SERVICE_KEY", "SECRET-KMA-KEY")
     monkeypatch.setattr(weather, "_history", {}, raising=False)
     monkeypatch.setattr(weather, "now_kst", lambda: datetime(2026, 12, 11, 10, 20, tzinfo=agent_log.KST))

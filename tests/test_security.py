@@ -170,3 +170,34 @@ def test_sec20_limit_is_lifted_after_cooldown(client):
     client.post("/api/sync")
     weather._last_forced -= weather.FORCE_COOLDOWN_SECONDS + 1
     assert client.post("/api/sync").status_code == 200
+
+
+# ---- 장애 로그의 비밀정보
+def leaky_response(status, body):
+    response = requests.Response()
+    response.status_code = status
+    response.url = "https://x/?serviceKey=SECRET-KMA-KEY"
+    response._content = body.encode()
+    return response
+
+
+@pytest.mark.parametrize("status, body", [
+    (401, "SECRET-KMA-KEY"), (403, "SECRET-KMA-KEY"), (429, "SECRET-KMA-KEY"),
+    (200, "SECRET-KMA-KEY"),
+    (200, "<r><returnAuthMsg>SECRET-KMA-KEY</returnAuthMsg><returnReasonCode>30</returnReasonCode></r>"),
+    (200, '{"response": {"header": {"resultCode": "SECRET-KMA-KEY <script>"}}}'),
+])
+def test_sec21_outage_never_exposes_key(client, monkeypatch, caplog, status, body):
+    monkeypatch.setattr(requests, "get", lambda url, **kwargs: leaky_response(status, body))
+    pages = [client.get("/api/weather").text, client.post("/api/sync").text, client.get("/api/logs").text]
+    assert "기상청 수집 실패" in pages[2]
+    for secret in ["SECRET-KMA-KEY", "serviceKey", "<script>"]:
+        assert secret not in "".join(pages) + caplog.text
+
+
+def test_sec22_forecast_failure_log_has_safe_cause(client, upstream):
+    upstream.forecast = leaky_response(403, "")
+    upstream.forecast = requests.HTTPError("https://x/?serviceKey=SECRET-KMA-KEY", response=upstream.forecast)
+    assert client.get("/api/weather").status_code == 200
+    text = client.get("/api/logs").text
+    assert "기상청 예보 수집 실패 (HTTP 403)" in text and "SECRET-KMA-KEY" not in text
