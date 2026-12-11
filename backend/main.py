@@ -4,12 +4,13 @@
 """
 
 import logging
+import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend import database
@@ -39,6 +40,28 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="myAISky", description="AI Weather & Agent Monitoring Dashboard", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+
+
+@app.middleware("http")
+async def protect(request: Request, call_next):
+    """다른 사이트에서 보낸 POST를 막고, 모든 응답에 보안 헤더를 붙인다."""
+    site = request.headers.get("sec-fetch-site", "none")  # 최신 브라우저가 자동으로 보내는 값
+    if request.method == "POST" and site not in ("same-origin", "none"):
+        response = JSONResponse({"detail": "다른 사이트에서 보낸 요청은 허용되지 않습니다."}, 403)
+    else:
+        response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if request.url.path not in ("/docs", "/redoc"):  # API 문서 화면은 외부 CDN을 사용한다
+        response.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:"
+    return response
+
+
+@app.exception_handler(sqlite3.Error)
+def database_error(_: Request, exc: sqlite3.Error) -> JSONResponse:
+    add_log("ERROR", "Database", f"조회 실패 ({type(exc).__name__})")
+    return JSONResponse({"detail": "데이터베이스를 사용할 수 없습니다."}, 503)
 
 
 @app.get("/", include_in_schema=False)
@@ -109,7 +132,7 @@ def api_report() -> Report:
     if w.trend:
         low = min(w.trend, key=lambda p: p.temperature)
         high = max(w.trend, key=lambda p: p.temperature)
-        lines += ["", "## 전후 12시간 기온", "",
+        lines += ["", "## 전후 6시간 기온", "",
                   f"- 최저 {low.temperature}°C ({low.time.replace('T', ' ')})",
                   f"- 최고 {high.temperature}°C ({high.time.replace('T', ' ')})"]
     add_log("INFO", "ReportAgent", "기상 리포트 생성 완료")

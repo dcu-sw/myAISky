@@ -17,21 +17,48 @@
   <p id="notice" role="alert" hidden></p>
 
   <section class="stats" aria-label="현재 기상 통계">
-    <div class="card stat"><span>현재 기온</span><b><span id="temperature">–</span><small>°C</small></b></div>
     <div class="card stat"><span>체감 온도</span><b><span id="feels_like">–</span><small>°C</small></b></div>
     <div class="card stat"><span>습도</span><b><span id="humidity">–</span><small>%</small></b></div>
     <div class="card stat"><span>풍속</span><b><span id="wind_speed">–</span><small>m/s</small></b></div>
+    <div class="card stat"><span>1시간 강수량</span><b><span id="precipitation">–</span><small>mm</small></b></div>
   </section>
 
   <div class="main">
-    <section class="card">
-      <div class="head"><h2>실시간 기상 데이터 분석</h2><span class="meta" id="source"></span></div>
+    <section class="card weather">
+      <div class="head">
+        <h2><span aria-hidden="true">🌍</span> 실시간 기상 데이터 분석</h2>
+        <div class="switch" role="group" aria-label="화면 전환">
+          <button id="show-data" aria-pressed="true">데이터</button>
+          <button id="show-graph" aria-pressed="false">그래프</button>
+        </div>
+      </div>
+
+      <div id="view-data">
+        <dl class="list">
+          <div><dt>위치</dt><dd id="d-location">–</dd></div>
+          <div><dt>현재 온도</dt><dd id="d-temperature">–</dd></div>
+          <div><dt>체감 온도</dt><dd id="d-feels">–</dd></div>
+          <div><dt>습도</dt><dd id="d-humidity">–</dd></div>
+          <div><dt>풍속</dt><dd id="d-wind">–</dd></div>
+          <div><dt>날씨</dt><dd id="d-condition">–</dd></div>
+          <div><dt>마지막 업데이트</dt><dd id="d-updated">–</dd></div>
+          <div><dt>데이터 소스</dt><dd id="d-source">–</dd></div>
+        </dl>
+      </div>
+
+      <div id="view-graph" hidden>
+      <div class="hero">
+        <div id="icon" aria-hidden="true"></div>
+        <div class="degree"><span id="temperature">–</span><small>°C</small></div>
+        <div class="sky"><b id="condition">–</b><span class="meta" id="place"></span><br><span class="meta" id="source"></span></div>
+      </div>
       <p class="now" id="summary">데이터를 불러오는 중입니다…</p>
-      <div class="head" style="margin-top:16px"><h2>온도 트렌드</h2><span class="meta">전후 12시간 기온(°C), 점선은 예보</span></div>
+      <div class="head trend"><h2>온도 트렌드</h2><span class="meta">전후 6시간 기온(°C), 점선은 예보</span></div>
       <div id="chart"></div>
       <details><summary>표로 보기</summary><div class="scroll"><table>
         <thead><tr><th>시각</th><th>기온</th><th>구분</th></tr></thead><tbody id="rows"></tbody>
       </table></div></details>
+      </div>
     </section>
 
     <section class="card agent">

@@ -10,3 +10,6 @@ __pycache__/
 *.db-journal
 *.db-wal
 *.db-shm
+
+# 테스트
+.pytest_cache/
