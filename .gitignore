@@ -13,6 +13,6 @@ __pycache__/
 
 # 테스트
 .pytest_cache/
-temp/
+
 # 개인 메모
 temp/
