@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myAISky</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+<div class="container">
+  <header>
+    <div><h1>myAISky</h1><p>AI Weather &amp; Agent Monitoring Dashboard</p></div>
+    <span class="badge"><i></i>24/7 Sandbox Active</span>
+  </header>
+
+  <p id="notice" role="alert" hidden></p>
+
+  <section class="stats" aria-label="현재 기상 통계">
+    <div class="card stat"><span>현재 기온</span><b><span id="temperature">–</span><small>°C</small></b></div>
+    <div class="card stat"><span>체감 온도</span><b><span id="feels_like">–</span><small>°C</small></b></div>
+    <div class="card stat"><span>습도</span><b><span id="humidity">–</span><small>%</small></b></div>
+    <div class="card stat"><span>풍속</span><b><span id="wind_speed">–</span><small>m/s</small></b></div>
+  </section>
+
+  <div class="main">
+    <section class="card">
+      <div class="head"><h2>실시간 기상 데이터 분석</h2><span class="meta" id="source"></span></div>
+      <p class="now" id="summary">데이터를 불러오는 중입니다…</p>
+      <div class="head" style="margin-top:16px"><h2>온도 트렌드</h2><span class="meta">전후 12시간 기온(°C), 점선은 예보</span></div>
+      <div id="chart"></div>
+      <details><summary>표로 보기</summary><div class="scroll"><table>
+        <thead><tr><th>시각</th><th>기온</th><th>구분</th></tr></thead><tbody id="rows"></tbody>
+      </table></div></details>
+    </section>
+
+    <section class="card agent">
+      <div class="head"><h2>AI 에이전트 실시간 로그</h2><span class="meta" id="logstate"></span></div>
+      <ul id="logs" tabindex="0" aria-label="에이전트 로그"></ul>
+    </section>
+  </div>
+
+  <section class="card control">
+    <div><h2>Manual Control Panel</h2><p id="status" role="status">데이터를 즉시 갱신하거나 리포트를 내려받습니다.</p></div>
+    <div class="buttons">
+      <button id="sync">데이터 동기화</button>
+      <button id="report" class="alt">리포트 생성</button>
+    </div>
+  </section>
+</div>
+
+<script src="/static/js/app.js"></script>
+</body>
+</html>

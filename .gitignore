@@ -1,3 +1,12 @@
+# Python
 .venv/
 __pycache__/
+
+# 인증키
 .env
+
+# SQLite 데이터 (실행 시 자동 생성)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

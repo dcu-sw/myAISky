@@ -1,6 +1,4 @@
-"""myAISky - AI Weather & Agent Monitoring Dashboard (FastAPI 백엔드)
-
-실행:  python -m uvicorn app:app --reload --port 8000
+"""날씨 수집 (기상청, Open-Meteo)과 캐시
 
 환경 변수(모두 선택):
   KMA_SERVICE_KEY   공공데이터포털 기상청 단기예보 API의 일반 인증키(Decoding).
@@ -9,22 +7,18 @@
   SKY_NX, SKY_NY                   기상청 격자 좌표 (기본: 서울 60, 127)
 """
 
-import logging
 import os
+import sqlite3
 import threading
 import time
-from collections import deque
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from datetime import timedelta
 
 import requests
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from fastapi import HTTPException
 
-BASE_DIR = Path(__file__).resolve().parent  # 어느 폴더에서 실행해도 경로가 깨지지 않도록 절대 경로 사용
-KST = timezone(timedelta(hours=9))
+from backend import database
+from backend.agent_log import add_log, now_kst
+from backend.models import Weather
 
 LOCATION = os.getenv("SKY_LOCATION", "서울")
 LAT = float(os.getenv("SKY_LAT", "37.5665"))
@@ -51,56 +45,10 @@ WMO = {
 }
 
 
-# ---------------------------------------------------------------- 응답 모델
-class TrendPoint(BaseModel):
-    time: str
-    temperature: float
-    forecast: bool
-
-
-class Weather(BaseModel):
-    location: str
-    source: str
-    condition: str
-    temperature: float
-    feels_like: float | None = None
-    humidity: float | None = None
-    wind_speed: float | None = None
-    observed_at: str
-    fetched_at: str
-    stale: bool = False  # True: 갱신에 실패해 이전 데이터를 보여 주는 상태
-    trend: list[TrendPoint] = []
-
-
-class LogEntry(BaseModel):
-    time: str
-    level: str
-    agent: str
-    message: str
-
-
-class Report(BaseModel):
-    filename: str
-    content: str
-
-
 class WeatherUnavailable(Exception):
     pass
 
 
-# ---------------------------------------------------------------- 에이전트 로그
-logs: deque[LogEntry] = deque(maxlen=100)
-
-
-def now_kst() -> datetime:
-    return datetime.now(KST)
-
-
-def add_log(level: str, agent: str, message: str) -> None:
-    logs.append(LogEntry(time=now_kst().strftime("%H:%M:%S"), level=level, agent=agent, message=message))
-
-
-# ---------------------------------------------------------------- 날씨 데이터
 def fetch_kma() -> dict:
     """기상청 초단기실황 API에서 현재 기온·습도·풍속·강수형태를 가져온다."""
     # 매시 정각 자료는 약 10분 뒤 제공되므로 15분 여유를 둔다.
@@ -189,6 +137,15 @@ def collect_weather() -> Weather:
     return Weather(location=LOCATION, fetched_at=now_kst().isoformat(timespec="seconds"), **merged)
 
 
+def save_log(weather: Weather) -> int | None:
+    """DB에 적재한다. 실패해도 날씨 응답은 계속 제공한다."""
+    try:
+        return database.save(weather.temperature, weather.condition, weather.fetched_at)
+    except sqlite3.Error as exc:
+        add_log("ERROR", "Database", f"적재 실패 ({type(exc).__name__})")
+        return None
+
+
 _lock = threading.Lock()
 _cached: Weather | None = None
 _cached_at = 0.0
@@ -206,85 +163,10 @@ def get_weather(force: bool = False) -> Weather:
                 raise HTTPException(503, "날씨 데이터를 가져올 수 없습니다. 네트워크 연결을 확인하세요.")
             add_log("WARN", "WeatherAgent", "갱신 실패, 이전 데이터를 유지합니다")
             return _cached.model_copy(update={"stale": True})
+        weather.log_id = save_log(weather)
         _cached, _cached_at = weather, time.monotonic()
         add_log("INFO", "WeatherAgent",
                 f"{weather.location} {weather.temperature}°C, {weather.condition} 수집 ({weather.source})")
+        if weather.log_id is not None:
+            add_log("INFO", "Database", f"weather_logs #{weather.log_id} 적재 완료")
         return weather
-
-
-# ---------------------------------------------------------------- 앱과 엔드포인트
-class HideLogPolling(logging.Filter):
-    """화면이 5초마다 호출하는 /api/logs는 터미널 접속 로그에서 숨긴다."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return "/api/logs" not in record.getMessage()
-
-
-logging.getLogger("uvicorn.access").addFilter(HideLogPolling())
-
-app = FastAPI(title="myAISky", description="AI Weather & Agent Monitoring Dashboard")
-app.mount("/images", StaticFiles(directory=BASE_DIR / "images"), name="images")
-add_log("INFO", "System", "myAISky 서버 시작")
-
-
-@app.get("/", include_in_schema=False)
-def dashboard():
-    return FileResponse(BASE_DIR / "templates" / "index.html", headers={"Cache-Control": "no-cache"})
-
-
-@app.get("/api/weather")
-def api_weather() -> Weather:
-    """현재 기상 데이터 (5분 캐시)"""
-    return get_weather()
-
-
-@app.post("/api/sync")
-def api_sync() -> Weather:
-    """캐시를 무시하고 즉시 다시 수집"""
-    add_log("INFO", "ControlPanel", "수동 데이터 동기화 요청")
-    return get_weather(force=True)
-
-
-@app.get("/api/logs")
-def api_logs() -> list[LogEntry]:
-    return list(logs)
-
-
-@app.post("/api/report")
-def api_report() -> Report:
-    """현재 날씨를 요약한 마크다운 리포트 생성"""
-    w = get_weather()
-    now = now_kst()
-
-    def show(value: float | None, unit: str) -> str:
-        return "-" if value is None else f"{value}{unit}"
-
-    lines = [
-        f"# myAISky 기상 리포트 - {w.location}", "",
-        f"- 생성: {now:%Y-%m-%d %H:%M} KST",
-        f"- 기준: {w.observed_at.replace('T', ' ')} ({w.source})",
-        *(["- 주의: 갱신에 실패해 이전 데이터로 작성됨"] if w.stale else []),
-        "", "| 항목 | 값 |", "|---|---|",
-        f"| 상태 | {w.condition} |",
-        f"| 기온 | {w.temperature}°C |",
-        f"| 체감 온도 | {show(w.feels_like, '°C')} |",
-        f"| 습도 | {show(w.humidity, '%')} |",
-        f"| 풍속 | {show(w.wind_speed, ' m/s')} |",
-    ]
-    if w.trend:
-        low = min(w.trend, key=lambda p: p.temperature)
-        high = max(w.trend, key=lambda p: p.temperature)
-        lines += ["", "## 전후 12시간 기온", "",
-                  f"- 최저 {low.temperature}°C ({low.time.replace('T', ' ')})",
-                  f"- 최고 {high.temperature}°C ({high.time.replace('T', ' ')})"]
-    add_log("INFO", "ReportAgent", "기상 리포트 생성 완료")
-    return Report(filename=f"myAISky_report_{now:%Y%m%d_%H%M}.md", content="\n".join(lines) + "\n")
-
-
-if __name__ == "__main__":
-    import uvicorn
-
-    print("[myAISky] 대시보드  http://127.0.0.1:8000")
-    print("[myAISky] 로컬      python -m uvicorn app:app --reload --port 8000")
-    print("[myAISky] 샌드박스  python -m uvicorn app:app --host 0.0.0.0 --port 8000")
-    uvicorn.run(app, host="127.0.0.1", port=8000)
